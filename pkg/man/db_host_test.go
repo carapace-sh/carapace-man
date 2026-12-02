@@ -4,7 +4,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	bolt "go.etcd.io/bbolt"
 )
 
 func writeCmdSpec(t *testing.T, path, name, doc string) {
@@ -139,5 +142,67 @@ func TestIndexDBs_CmdHostDBAndCarapacePriority(t *testing.T) {
 	}
 	if got := index[indexKey("cmd", "git")]; filepath.Base(got) != "carapace.db" {
 		t.Fatalf("expected cmd/git to resolve to the carapace fallback, got %q", got)
+	}
+}
+
+func TestLookupDB_PrefersCompleterNamedDBAndSkipsUnrelated(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	t.Setenv("XDG_DATA_DIRS", filepath.Join(root, "data"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
+
+	manDir := filepath.Join(root, "config", "carapace", "man")
+	if err := os.MkdirAll(manDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// completer-named db providing cmd/zzz
+	zzzDir := filepath.Join(root, "tree1", "cmd", "zzz")
+	if err := os.MkdirAll(zzzDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeCmdSpec(t, filepath.Join(zzzDir, "zzz.yaml"), "zzz", "zzz named docs")
+	if err := CompileManDir(filepath.Join(root, "tree1"), filepath.Join(manDir, "zzz.db.zst")); err != nil {
+		t.Fatalf("compile zzz: %v", err)
+	}
+
+	// fallback db with a different doc for cmd/zzz plus an unrelated host
+	fallbackDir := filepath.Join(root, "tree2", "cmd")
+	for _, host := range []string{"zzz", "aws"} {
+		hostDir := filepath.Join(fallbackDir, host)
+		if err := os.MkdirAll(hostDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeCmdSpec(t, filepath.Join(hostDir, host+".yaml"), host, host+" fallback docs")
+	}
+	if err := CompileManDir(filepath.Join(root, "tree2"), filepath.Join(manDir, "carapace.db.zst")); err != nil {
+		t.Fatalf("compile carapace: %v", err)
+	}
+
+	var doc string
+	found, err := lookupDB("cmd", "zzz", func(bucket *bolt.Bucket) error {
+		doc = string(bucket.Get([]byte("command")))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found {
+		t.Fatal("expected cmd/zzz to be found")
+	}
+	if !strings.Contains(doc, "zzz named docs") {
+		t.Fatalf("expected completer-named db to win, got %q", doc)
+	}
+
+	// only the probed target may have been decompressed
+	cacheDir := filepath.Join(root, "cache", "carapace", "man")
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "carapace.") {
+			t.Fatalf("unrelated carapace db was decompressed: %s", entry.Name())
+		}
 	}
 }

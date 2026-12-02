@@ -122,18 +122,51 @@ func indexDBs(searchPaths []string) (hostIndex, error) {
 	return index, nil
 }
 
-// lookupDB opens the DB that contains (scheme, host) read-only and runs fn
-// against the host bucket. Returns false if no DB contains the (scheme, host).
+// lookupDB probes the databases that may contain (scheme, host) in priority
+// order and runs fn against the host bucket of the first match. Returns false
+// if no DB contains the (scheme, host). Only the matched DB is opened, so
+// unrelated databases are never decompressed.
 func lookupDB(scheme, host string, fn func(*bolt.Bucket) error) (bool, error) {
-	index, err := buildHostIndex()
+	for _, dbPath := range candidateDBs(scheme, host) {
+		found, err := lookupDBFile(dbPath, scheme, host, fn)
+		if err != nil || found {
+			return found, err
+		}
+	}
+	return false, nil
+}
+
+// candidateDBs returns existing database files that may contain documentation
+// for (scheme, host), in priority order: user config paths first, then system
+// data dirs; within a path completer-named (cmd scheme only), then
+// scheme-named, then the carapace fallback; plain .db before .db.zst.
+func candidateDBs(scheme, host string) []string {
+	searchPaths, err := dbSearchPaths()
 	if err != nil {
-		return false, err
+		return nil
 	}
-	dbPath, ok := index[indexKey(scheme, host)]
-	if !ok {
-		return false, nil
+	var bases []string
+	if scheme == "cmd" {
+		if host != "cmd" {
+			bases = append(bases, host)
+		}
+		bases = append(bases, "cmd", "carapace")
+	} else {
+		bases = append(bases, scheme, "carapace")
 	}
-	return lookupDBFile(dbPath, scheme, host, fn)
+
+	var out []string
+	for _, sp := range searchPaths {
+		for _, base := range bases {
+			for _, ext := range []string{".db", ".db.zst"} {
+				path := filepath.Join(sp, base+ext)
+				if info, err := os.Stat(path); err == nil && !info.IsDir() {
+					out = append(out, path)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // lookupDBFile opens a specific DB file read-only and runs fn against the
