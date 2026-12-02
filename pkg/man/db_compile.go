@@ -81,9 +81,6 @@ func CompileSpec(specPath, dbPath string, opts ...CompileOption) error {
 	if !isCommand {
 		return fmt.Errorf("%v: not a command spec (missing %v schema header); generic scheme docs must be compiled within their man directory tree", specPath, commandSchemaURL)
 	}
-	if err := validateCompileDBScheme(dbPath, "cmd"); err != nil {
-		return err
-	}
 	var cmd command.Command
 	if err := yaml.Unmarshal(content, &cmd); err != nil {
 		return err
@@ -91,6 +88,9 @@ func CompileSpec(specPath, dbPath string, opts ...CompileOption) error {
 	host, _, _ := strings.Cut(cmd.Name, " ")
 	if host == "" {
 		host = strings.TrimSuffix(filepath.Base(specPath), ".yaml")
+	}
+	if err := validateCompileDBHost(dbPath, "cmd", host); err != nil {
+		return err
 	}
 	return compileCmd(cmd, host, dbPath, o)
 }
@@ -103,15 +103,15 @@ func CompileSpecReader(r io.Reader, host, dbPath string, opts ...CompileOption) 
 		return err
 	}
 	o := newCompileOptions(opts)
-	if err := validateCompileDBScheme(dbPath, "cmd"); err != nil {
-		return err
-	}
 	var cmd command.Command
 	if err := yaml.Unmarshal(content, &cmd); err != nil {
 		return err
 	}
 	if host == "" {
 		host, _, _ = strings.Cut(cmd.Name, " ")
+	}
+	if err := validateCompileDBHost(dbPath, "cmd", host); err != nil {
+		return err
 	}
 	return compileCmd(cmd, host, dbPath, o)
 }
@@ -120,11 +120,22 @@ func dbBaseName(dbPath string) string {
 	return strings.TrimSuffix(strings.TrimSuffix(filepath.Base(dbPath), ".gz"), ".db")
 }
 
-// validateCompileDBScheme enforces that non-special DBs only contain the scheme
-// corresponding to their base name. The "carapace" DB may contain any scheme.
-func validateCompileDBScheme(dbPath, scheme string) error {
+// validateCompileDBHost enforces that a database only contains documentation
+// matching its base name. The special "carapace" name may contain any scheme,
+// the aggregate "cmd" name any host of the cmd scheme, and a completer-named
+// database (e.g. aws.db.gz) the cmd documentation for its own host; any other
+// database only the scheme matching its base name.
+func validateCompileDBHost(dbPath, scheme, host string) error {
 	base := dbBaseName(dbPath)
-	if base != "carapace" && base != scheme {
+	switch {
+	case base == "carapace":
+		return nil
+	case scheme == "cmd":
+		if base == "cmd" || base == host {
+			return nil
+		}
+		return fmt.Errorf("db %q may only contain cmd documentation for host %q (not %q)", filepath.Base(dbPath), base, host)
+	case base != scheme:
 		return fmt.Errorf("db %q may only contain scheme %q", filepath.Base(dbPath), base)
 	}
 	return nil
@@ -139,7 +150,7 @@ func validateCompileDBScheme(dbPath, scheme string) error {
 // name field if present.
 func CompileHostDir(hostDir, dbPath string, opts ...CompileOption) error {
 	o := newCompileOptions(opts)
-	if err := validateCompileDBScheme(dbPath, "cmd"); err != nil {
+	if err := validateCompileDBHost(dbPath, "cmd", filepath.Base(hostDir)); err != nil {
 		return err
 	}
 	return withWritableDB(dbPath, o.amend, func(db *bolt.DB) error {
@@ -151,7 +162,7 @@ func CompileHostDir(hostDir, dbPath string, opts ...CompileOption) error {
 // If a value starts with "./", it's resolved as a file path relative to the YAML file's directory.
 func CompileStatic(yamlPath, scheme, host, dbPath string, opts ...CompileOption) error {
 	o := newCompileOptions(opts)
-	if err := validateCompileDBScheme(dbPath, scheme); err != nil {
+	if err := validateCompileDBHost(dbPath, scheme, host); err != nil {
 		return err
 	}
 	return withWritableDB(dbPath, o.amend, func(db *bolt.DB) error {
@@ -164,57 +175,73 @@ func CompileStatic(yamlPath, scheme, host, dbPath string, opts ...CompileOption)
 // man/<scheme>/<host>/<host>.yaml → static scheme, each file = one host
 func CompileManDir(manDir, dbPath string, opts ...CompileOption) error {
 	o := newCompileOptions(opts)
-	return withWritableDB(dbPath, o.amend, func(db *bolt.DB) error {
-		entries, err := os.ReadDir(manDir)
-		if err != nil {
+	targets, err := scanManDir(manDir)
+	if err != nil {
+		return err
+	}
+	// validate before preparing the writable DB so a rejected target never
+	// truncates an existing database
+	for _, target := range targets {
+		if err := validateCompileDBHost(dbPath, target.scheme, target.host); err != nil {
 			return err
 		}
-		for _, entry := range entries {
-			if !entry.IsDir() {
-				continue
-			}
-			scheme := entry.Name()
-			if err := validateCompileDBScheme(dbPath, scheme); err != nil {
-				return err
-			}
-			schemeDir := filepath.Join(manDir, scheme)
-
-			if scheme == "cmd" {
-				hosts, err := os.ReadDir(schemeDir)
-				if err != nil {
-					return fmt.Errorf("cmd: %w", err)
-				}
-				for _, hostDir := range hosts {
-					if !hostDir.IsDir() {
-						continue
-					}
-					hostPath := filepath.Join(schemeDir, hostDir.Name())
-					if err := compileHostDirIntoDB(db, hostPath, o); err != nil {
-						return fmt.Errorf("cmd/%s: %w", hostDir.Name(), err)
-					}
+	}
+	return withWritableDB(dbPath, o.amend, func(db *bolt.DB) error {
+		for _, target := range targets {
+			schemeDir := filepath.Join(manDir, target.scheme)
+			if target.scheme == "cmd" {
+				hostPath := filepath.Join(schemeDir, target.host)
+				if err := compileHostDirIntoDB(db, hostPath, o); err != nil {
+					return fmt.Errorf("cmd/%s: %w", target.host, err)
 				}
 			} else {
-				hosts, err := os.ReadDir(schemeDir)
-				if err != nil {
-					return fmt.Errorf("%s: %w", scheme, err)
-				}
-				for _, hostDir := range hosts {
-					if !hostDir.IsDir() {
-						continue
-					}
-					host := hostDir.Name()
-					yamlFile := filepath.Join(schemeDir, host, host+".yaml")
-					if _, err := os.Stat(yamlFile); err != nil {
-						continue
-					}
-					if err := compileStaticFileIntoDB(db, yamlFile, scheme, host, o); err != nil {
-						return fmt.Errorf("%s/%s: %w", scheme, host, err)
-					}
+				yamlFile := filepath.Join(schemeDir, target.host, target.host+".yaml")
+				if err := compileStaticFileIntoDB(db, yamlFile, target.scheme, target.host, o); err != nil {
+					return fmt.Errorf("%s/%s: %w", target.scheme, target.host, err)
 				}
 			}
 		}
 		return nil
 	})
+}
+
+type manDirTarget struct {
+	scheme string
+	host   string
+}
+
+// scanManDir enumerates the (scheme, host) documentation targets of a man
+// directory tree: man/cmd/<host>/ for the cmd scheme and
+// <scheme>/<host>/<host>.yaml for generic schemes.
+func scanManDir(manDir string) ([]manDirTarget, error) {
+	entries, err := os.ReadDir(manDir)
+	if err != nil {
+		return nil, err
+	}
+	var targets []manDirTarget
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		scheme := entry.Name()
+		hosts, err := os.ReadDir(filepath.Join(manDir, scheme))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", scheme, err)
+		}
+		for _, hostDir := range hosts {
+			if !hostDir.IsDir() {
+				continue
+			}
+			if scheme != "cmd" {
+				yamlFile := filepath.Join(manDir, scheme, hostDir.Name(), hostDir.Name()+".yaml")
+				if _, err := os.Stat(yamlFile); err != nil {
+					continue
+				}
+			}
+			targets = append(targets, manDirTarget{scheme: scheme, host: hostDir.Name()})
+		}
+	}
+	return targets, nil
 }
 
 // CompileDB imports all hosts from a compiled bbolt database into another.
@@ -228,6 +255,18 @@ func CompileDB(srcDB, dstDB string, opts ...CompileOption) error {
 		return err
 	}
 	defer src.Close()
+
+	// validate before preparing the writable DB so a rejected import never
+	// truncates an existing database
+	if err := src.View(func(srcTx *bolt.Tx) error {
+		return srcTx.ForEach(func(schemeName []byte, srcScheme *bolt.Bucket) error {
+			return srcScheme.ForEachBucket(func(hostName []byte) error {
+				return validateCompileDBHost(dstDB, string(schemeName), string(hostName))
+			})
+		})
+	}); err != nil {
+		return err
+	}
 
 	return withWritableDB(dstDB, o.amend, func(dst *bolt.DB) error {
 		return dst.Update(func(dstTx *bolt.Tx) error {

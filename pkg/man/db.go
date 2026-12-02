@@ -42,15 +42,21 @@ func indexKey(scheme, host string) string {
 // buildHostIndex scans all .db files in the search paths and builds
 // a (scheme, host) → dbPath index. Search paths are checked in priority order
 // (user config first, then system data dirs); within a path plain .db is
-// preferred over .db.gz for the same base name. First DB wins on conflicts.
-// The special base name "carapace" may contain any scheme; all other DBs are
-// treated as scheme-specific (only the scheme matching the base name).
+// preferred over .db.gz for the same base name, and completer-named databases
+// are preferred over the "carapace" fallback. First DB wins on conflicts.
+// The special base name "carapace" may contain any scheme, and a
+// completer-named database (e.g. aws.db.gz) the cmd documentation for its own
+// host; all other DBs are treated as scheme-specific (only the scheme matching
+// the base name).
 func buildHostIndex() (hostIndex, error) {
 	searchPaths, err := dbSearchPaths()
 	if err != nil {
 		return nil, err
 	}
+	return indexDBs(searchPaths)
+}
 
+func indexDBs(searchPaths []string) (hostIndex, error) {
 	index := hostIndex{}
 	for _, sp := range searchPaths {
 		entries, err := os.ReadDir(sp)
@@ -69,6 +75,9 @@ func buildHostIndex() (hostIndex, error) {
 		sort.Slice(names, func(i, j int) bool {
 			baseI := strings.TrimSuffix(strings.TrimSuffix(names[i], ".gz"), ".db")
 			baseJ := strings.TrimSuffix(strings.TrimSuffix(names[j], ".gz"), ".db")
+			if (baseI == "carapace") != (baseJ == "carapace") {
+				return baseI != "carapace" // completer DBs before the fallback
+			}
 			if baseI != baseJ {
 				return baseI < baseJ
 			}
@@ -89,10 +98,13 @@ func buildHostIndex() (hostIndex, error) {
 			err = db.View(func(tx *bolt.Tx) error {
 				return tx.ForEach(func(schemeName []byte, schemeBucket *bolt.Bucket) error {
 					scheme := string(schemeName)
-					if base != "carapace" && scheme != base {
+					if base != "carapace" && base != scheme && scheme != "cmd" {
 						return nil
 					}
 					return schemeBucket.ForEachBucket(func(hostName []byte) error {
+						if scheme == "cmd" && base != "carapace" && base != "cmd" && string(hostName) != base {
+							return nil
+						}
 						k := indexKey(scheme, string(hostName))
 						if _, exists := index[k]; !exists {
 							index[k] = dbPath
