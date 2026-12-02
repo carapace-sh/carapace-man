@@ -14,19 +14,19 @@ import (
 )
 
 var inspectCmd = &cobra.Command{
-	Use:     "inspect <db|.db.gz> [uid]",
+	Use:     "inspect <db|.db.zst> [uid]",
 	Short:   "inspect contents of a compiled bbolt database",
 	GroupID: "main",
 	Long: `Inspect a compiled bbolt documentation database.
 
 Without a uid, lists all UIDs in the database:
 
-  carapace-man inspect carapace.db[.gz]
+  carapace-man inspect carapace.db[.zst]
 
 With a uid, renders the documentation for that uid:
 
-  carapace-man inspect carapace.db[.gz] cmd://git/commit
-  carapace-man inspect carapace.db[.gz] git://color/normal`,
+  carapace-man inspect carapace.db[.zst] cmd://git/commit
+  carapace-man inspect carapace.db[.zst] git://color/normal`,
 	Args: cobra.RangeArgs(1, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		dbPath := args[0]
@@ -130,7 +130,7 @@ func init() {
 	})
 
 	carapace.Gen(inspectCmd).PositionalCompletion(
-		carapace.ActionFiles(".db", ".db.gz"),
+		carapace.ActionFiles(".db", ".db.zst"),
 		carapace.ActionCallback(func(c carapace.Context) carapace.Action {
 			if len(c.Args) == 0 {
 				return carapace.ActionMessage("db argument required")
