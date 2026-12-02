@@ -33,6 +33,11 @@ func newCompileOptions(opts []CompileOption) compileOptions {
 	return o
 }
 
+// bulkFillPercent packs b-tree pages fully during bulk writes; bbolt's
+// default of 0.5 leaves pages half empty to amortize future inserts, but
+// documentation databases are written once and never grow afterwards.
+const bulkFillPercent = 1.0
+
 const commandSchemaURL = "https://carapace.sh/schemas/command.json"
 
 var commandKeys = []string{
@@ -419,7 +424,12 @@ func createHostBucket(schemeBucket *bolt.Bucket, host string, o compileOptions) 
 			}
 		}
 	}
-	return schemeBucket.CreateBucketIfNotExists([]byte(host))
+	hostBucket, err := schemeBucket.CreateBucketIfNotExists([]byte(host))
+	if err != nil {
+		return nil, err
+	}
+	hostBucket.FillPercent = bulkFillPercent
+	return hostBucket, nil
 }
 
 func writeCmdDocs(bucket *bolt.Bucket, cmd command.Command, prefix string) error {
