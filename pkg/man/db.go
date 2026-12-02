@@ -42,10 +42,10 @@ func indexKey(scheme, host string) string {
 // buildHostIndex scans all .db files in the search paths and builds
 // a (scheme, host) → dbPath index. Search paths are checked in priority order
 // (user config first, then system data dirs); within a path plain .db is
-// preferred over .db.gz for the same base name, and completer-named databases
+// preferred over .db.zst for the same base name, and completer-named databases
 // are preferred over the "carapace" fallback. First DB wins on conflicts.
 // The special base name "carapace" may contain any scheme, and a
-// completer-named database (e.g. aws.db.gz) the cmd documentation for its own
+// completer-named database (e.g. aws.db.zst) the cmd documentation for its own
 // host; all other DBs are treated as scheme-specific (only the scheme matching
 // the base name).
 func buildHostIndex() (hostIndex, error) {
@@ -64,7 +64,7 @@ func indexDBs(searchPaths []string) (hostIndex, error) {
 			continue
 		}
 		seenBases := map[string]bool{}
-		// prefer plain .db over .db.gz for the same base name in a search path
+		// prefer plain .db over .db.zst for the same base name in a search path
 		names := make([]string, 0, len(entries))
 		for _, entry := range entries {
 			if entry.IsDir() || !IsDBFile(entry.Name()) {
@@ -73,18 +73,18 @@ func indexDBs(searchPaths []string) (hostIndex, error) {
 			names = append(names, entry.Name())
 		}
 		sort.Slice(names, func(i, j int) bool {
-			baseI := strings.TrimSuffix(strings.TrimSuffix(names[i], ".gz"), ".db")
-			baseJ := strings.TrimSuffix(strings.TrimSuffix(names[j], ".gz"), ".db")
+			baseI := strings.TrimSuffix(strings.TrimSuffix(names[i], ".zst"), ".db")
+			baseJ := strings.TrimSuffix(strings.TrimSuffix(names[j], ".zst"), ".db")
 			if (baseI == "carapace") != (baseJ == "carapace") {
 				return baseI != "carapace" // completer DBs before the fallback
 			}
 			if baseI != baseJ {
 				return baseI < baseJ
 			}
-			return !isGzipDB(names[i]) && isGzipDB(names[j])
+			return !isZstdDB(names[i]) && isZstdDB(names[j])
 		})
 		for _, name := range names {
-			base := strings.TrimSuffix(strings.TrimSuffix(name, ".gz"), ".db")
+			base := strings.TrimSuffix(strings.TrimSuffix(name, ".zst"), ".db")
 			if seenBases[base] {
 				continue
 			}

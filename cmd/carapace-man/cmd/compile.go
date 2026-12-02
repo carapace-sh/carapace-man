@@ -9,22 +9,22 @@ import (
 )
 
 var compileCmd = &cobra.Command{
-	Use:     "compile <file|dir|-> <db|.db.gz>",
+	Use:     "compile <file|dir|-> <db|.db.zst>",
 	Short:   "compile specs and man docs into a bbolt database",
 	GroupID: "main",
 	Long: `Compile man documentation specs into a bbolt database.
 
 Compile a single carapace-spec command spec (recognized by its
 schema header or command-like content):
-  carapace-man compile <spec.yaml> <output.db|.db.gz>   # one spec → one host
-  carapace-man compile - <output.db|.db.gz>             # spec from stdin → one host
+  carapace-man compile <spec.yaml> <output.db|.db.zst>   # one spec → one host
+  carapace-man compile - <output.db|.db.zst>             # spec from stdin → one host
 
 Compile an entire man/ directory tree (man/cmd/<host>/*.yaml for the
 cmd scheme, <scheme>/<host>/<host>.yaml for generic schemes):
-  carapace-man compile <man-dir> <output.db|.db.gz>
+  carapace-man compile <man-dir> <output.db|.db.zst>
 
-Import hosts from a compiled database (.db or .db.gz):
-  carapace-man compile <source.db|.db.gz> <output.db|.db.gz>
+Import hosts from a compiled database (.db or .db.zst):
+  carapace-man compile <source.db|.db.zst> <output.db|.db.zst>
 
 The database is rebuilt from scratch unless --amend is given, in which
 case processed hosts are replaced and others are preserved.`,
@@ -61,6 +61,6 @@ func init() {
 
 	carapace.Gen(compileCmd).PositionalCompletion(
 		carapace.ActionFiles(),
-		carapace.ActionFiles(".db", ".db.gz"),
+		carapace.ActionFiles(".db", ".db.zst"),
 	)
 }

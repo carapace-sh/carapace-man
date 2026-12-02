@@ -64,7 +64,7 @@ func TestCompileDB_Import(t *testing.T) {
 	}
 }
 
-func TestCompileDB_ImportGzipAndReplaceHost(t *testing.T) {
+func TestCompileDB_ImportZstdAndReplaceHost(t *testing.T) {
 	dir := t.TempDir()
 
 	writeStatic := func(root, scheme, host, key, value string) string {
@@ -78,16 +78,16 @@ func TestCompileDB_ImportGzipAndReplaceHost(t *testing.T) {
 		return root
 	}
 
-	src1 := filepath.Join(dir, "s1", "jj.db.gz")
+	src1 := filepath.Join(dir, "s1", "jj.db.zst")
 	if err := CompileManDir(writeStatic(filepath.Join(dir, "s1"), "jj", "revset-function", "parents", "old"), src1); err != nil {
 		t.Fatalf("compile src1: %v", err)
 	}
-	src2 := filepath.Join(dir, "s2", "jj.db.gz")
+	src2 := filepath.Join(dir, "s2", "jj.db.zst")
 	if err := CompileManDir(writeStatic(filepath.Join(dir, "s2"), "jj", "revset-function", "parents", "new"), src2); err != nil {
 		t.Fatalf("compile src2: %v", err)
 	}
 
-	dst := filepath.Join(dir, "carapace.db.gz")
+	dst := filepath.Join(dir, "carapace.db.zst")
 	if err := CompileDB(src1, dst); err != nil {
 		t.Fatalf("import src1: %v", err)
 	}

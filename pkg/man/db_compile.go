@@ -122,13 +122,13 @@ func CompileSpecReader(r io.Reader, host, dbPath string, opts ...CompileOption) 
 }
 
 func dbBaseName(dbPath string) string {
-	return strings.TrimSuffix(strings.TrimSuffix(filepath.Base(dbPath), ".gz"), ".db")
+	return strings.TrimSuffix(strings.TrimSuffix(filepath.Base(dbPath), ".zst"), ".db")
 }
 
 // validateCompileDBHost enforces that a database only contains documentation
 // matching its base name. The special "carapace" name may contain any scheme,
 // the aggregate "cmd" name any host of the cmd scheme, and a completer-named
-// database (e.g. aws.db.gz) the cmd documentation for its own host; any other
+// database (e.g. aws.db.zst) the cmd documentation for its own host; any other
 // database only the scheme matching its base name.
 func validateCompileDBHost(dbPath, scheme, host string) error {
 	base := dbBaseName(dbPath)
@@ -250,7 +250,7 @@ func scanManDir(manDir string) ([]manDirTarget, error) {
 }
 
 // CompileDB imports all hosts from a compiled bbolt database into another.
-// Source databases (.db or .db.gz) are read read-only. Imported hosts replace
+// Source databases (.db or .db.zst) are read read-only. Imported hosts replace
 // existing hosts with the same scheme and name; other hosts are preserved when
 // compiling with --amend.
 func CompileDB(srcDB, dstDB string, opts ...CompileOption) error {

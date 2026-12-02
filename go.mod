@@ -7,6 +7,7 @@ require (
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/carapace-sh/carapace v1.18.2
 	github.com/carapace-sh/carapace-spec v1.10.2
+	github.com/klauspost/compress v1.20.5
 	github.com/mattn/go-isatty v0.0.24
 	github.com/spf13/cobra v1.10.2
 	go.etcd.io/bbolt v1.5.0
