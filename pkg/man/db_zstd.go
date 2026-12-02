@@ -213,7 +213,7 @@ func compressZstdDB(src, dst string) error {
 		}
 	}()
 
-	zw, err := zstd.NewWriter(tmp)
+	zw, err := zstd.NewWriter(tmp, zstd.WithEncoderLevel(zstd.SpeedBestCompression))
 	if err != nil {
 		return err
 	}
