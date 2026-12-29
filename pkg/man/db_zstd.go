@@ -9,8 +9,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/carapace-sh/carapace/pkg/xdg"
 	"github.com/klauspost/compress/zstd"
@@ -59,6 +61,170 @@ func cachePrefix(src string) ([]string, string, error) {
 	sum := sha1.Sum([]byte(filepath.ToSlash(abs)))
 	prefix := base + "." + hex.EncodeToString(sum[:8]) + "."
 	return cacheDirs, prefix, nil
+}
+
+// Cache retention limits. Entries older than cacheMaxAge are removed, and the
+// total cache size is capped at cacheMaxSize by removing least recently used
+// entries. Both can be overridden through CARAPACE_MAN_CACHE_MAX_AGE
+// (duration, e.g. "48h") and CARAPACE_MAN_CACHE_MAX_SIZE (bytes).
+var (
+	cacheMaxAge  = 7 * 24 * time.Hour
+	cacheMaxSize = int64(512 << 20)
+)
+
+func init() {
+	if v := os.Getenv("CARAPACE_MAN_CACHE_MAX_AGE"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			cacheMaxAge = d
+		}
+	}
+	if v := os.Getenv("CARAPACE_MAN_CACHE_MAX_SIZE"); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+			cacheMaxSize = n
+		}
+	}
+}
+
+type cacheEntry struct {
+	path    string
+	base    string
+	modTime time.Time
+	size    int64
+}
+
+// parseCacheName splits a cache filename "<base>.<pathhash>.<freshness>.db"
+// into its base name. Returns false for names that are not cache entries.
+func parseCacheName(name string) (string, bool) {
+	if !strings.HasSuffix(name, ".db") {
+		return "", false
+	}
+	stem := name[:len(name)-len(".db")]
+	dot1 := strings.LastIndexByte(stem, '.')
+	if dot1 < 0 || !isHexHash(stem[dot1+1:]) {
+		return "", false
+	}
+	stem2 := stem[:dot1]
+	dot2 := strings.LastIndexByte(stem2, '.')
+	if dot2 < 0 || !isHexHash(stem2[dot2+1:]) {
+		return "", false
+	}
+	base := stem2[:dot2]
+	if base == "" {
+		return "", false
+	}
+	return base, true
+}
+
+func isHexHash(s string) bool {
+	if len(s) < 8 || len(s) > 64 {
+		return false
+	}
+	for _, c := range s {
+		switch {
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'f':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// pruneCacheDirs removes stale files from every cache directory, keeping the
+// given path (a freshly written or currently valid entry) regardless of age.
+func pruneCacheDirs(keep string) {
+	for _, dir := range dbCacheDirs() {
+		pruneCacheDir(dir, keep)
+	}
+}
+
+// pruneCacheDir removes leftover temporary files, cache entries older than
+// cacheMaxAge, older versions of the same base name, and enforces the total
+// size limit by removing the least recently used entries. Errors are ignored:
+// pruning is best effort and cache entries are regenerable.
+func pruneCacheDir(dir, keep string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	var kept []cacheEntry
+	keepSize := int64(0)
+	if keep != "" {
+		if info, err := os.Stat(keep); err == nil {
+			keepSize = info.Size()
+		}
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		path := filepath.Join(dir, name)
+		if path == keep {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if strings.HasPrefix(name, ".carapace-db-") {
+			// leftover temporary file from an interrupted decompress
+			if now.Sub(info.ModTime()) > time.Hour {
+				_ = os.Remove(path)
+			}
+			continue
+		}
+		base, ok := parseCacheName(name)
+		if !ok {
+			continue // unknown file, leave it alone
+		}
+		if now.Sub(info.ModTime()) > cacheMaxAge {
+			_ = os.Remove(path)
+			continue
+		}
+		kept = append(kept, cacheEntry{path: path, base: base, modTime: info.ModTime(), size: info.Size()})
+	}
+
+	// drop old versions: only the newest entry per base name is kept; the
+	// kept path always wins over other entries of the same base
+	keepBase, _ := parseCacheName(filepath.Base(keep))
+	newest := make(map[string]cacheEntry, len(kept))
+	for _, e := range kept {
+		if e.base == keepBase {
+			_ = os.Remove(e.path)
+			continue
+		}
+		if n, ok := newest[e.base]; ok {
+			if e.modTime.After(n.modTime) {
+				_ = os.Remove(n.path)
+				newest[e.base] = e
+			} else {
+				_ = os.Remove(e.path)
+			}
+		} else {
+			newest[e.base] = e
+		}
+	}
+
+	// enforce the total size limit, removing least recently used first
+	total := keepSize
+	byAge := make([]cacheEntry, 0, len(newest))
+	for _, e := range newest {
+		total += e.size
+		byAge = append(byAge, e)
+	}
+	if total <= cacheMaxSize {
+		return
+	}
+	sort.Slice(byAge, func(i, j int) bool { return byAge[i].modTime.Before(byAge[j].modTime) })
+	for _, e := range byAge {
+		if total <= cacheMaxSize {
+			break
+		}
+		if err := os.Remove(e.path); err == nil {
+			total -= e.size
+		}
+	}
 }
 
 func cacheFileName(prefix string, info fs.FileInfo) string {
@@ -149,6 +315,7 @@ func ensureDecompressedDB(src string) (string, error) {
 	}
 	for _, cacheDir := range cacheDirs {
 		if cachePath, err := findFreshCache(cacheDir, prefix, info); err == nil && cachePath != "" {
+			pruneCacheDirs(cachePath)
 			return cachePath, nil
 		}
 	}
@@ -168,6 +335,7 @@ func ensureDecompressedDB(src string) (string, error) {
 			}
 			continue
 		}
+		pruneCacheDirs(target)
 		return target, nil
 	}
 	if lastErr != nil {
